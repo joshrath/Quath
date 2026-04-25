@@ -1,6 +1,5 @@
 import asyncio
 from html import escape
-import os
 import secrets
 import time
 from typing import Optional, TypedDict
@@ -9,13 +8,16 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 import uvicorn
 
+from audit_logger import AuthAuditLogger
 from auth_failure_policy import AuthFailurePolicy
+from security_config import SecurityConfig
 from vault import vault
 
 app = FastAPI(title="MegaVault")
 SESSION_COOKIE = "megavault_auth"
-SESSION_TTL_SECONDS = 60
-AUTO_LOCK_SECONDS = int(os.getenv("AUTO_LOCK_SECONDS", "300"))
+SECURITY_CONFIG = SecurityConfig.from_env()
+SESSION_TTL_SECONDS = SECURITY_CONFIG.session_ttl_seconds
+AUTO_LOCK_SECONDS = SECURITY_CONFIG.auto_lock_seconds
 
 
 class SessionState(TypedDict):
@@ -25,7 +27,10 @@ class SessionState(TypedDict):
 
 
 _sessions: dict[str, SessionState] = {}
-auth_failure_policy = AuthFailurePolicy.from_env()
+audit_logger = AuthAuditLogger(SECURITY_CONFIG.audit_log_path)
+auth_failure_policy = AuthFailurePolicy.from_config(
+    SECURITY_CONFIG, audit_logger=audit_logger
+)
 
 
 def _is_session_active(session: SessionState, now: float) -> bool:
@@ -194,6 +199,7 @@ async def unlock():
         )
 
     auth_failure_policy.reset()
+    audit_logger.log_event("unlock_attempt", "success")
     response = RedirectResponse("/", status_code=303)
     _issue_session(response)
     return response
