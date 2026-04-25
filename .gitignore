@@ -22,3 +22,7 @@ dist/
 !.env.example
 secrets.vault
 enrollment.pkl
+enrollment.dat
+
+# Private local reference docs
+/private/

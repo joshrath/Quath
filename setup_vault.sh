@@ -11,6 +11,6 @@ source venv/bin/activate
 
 # Install Python packages
 pip install --upgrade pip
-pip install fastapi uvicorn python-multipart opencv-python face-recognition resemblyzer cryptography keyring openai-whisper pyobjc-framework-Quartz aioapns2
+pip install -r requirements.txt
 
 echo "Setup complete! Activate with: source venv/bin/activate"

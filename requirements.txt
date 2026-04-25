@@ -1,0 +1,20 @@
+# Web server
+fastapi
+uvicorn
+python-multipart
+
+# Biometric capture and matching
+opencv-python
+numpy
+sounddevice
+resemblyzer
+face-recognition
+openai-whisper
+
+# Secure local storage
+cryptography
+keyring
+
+# macOS / notification integrations used by the setup environment
+pyobjc-framework-Quartz
+aioapns2
