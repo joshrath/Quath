@@ -7,13 +7,14 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 import uvicorn
 
-from auth import authenticate
+from auth_failure_policy import AuthFailurePolicy
 from vault import vault
 
 app = FastAPI(title="MegaVault")
 SESSION_COOKIE = "megavault_auth"
 SESSION_TTL_SECONDS = 60
 _sessions: dict[str, float] = {}
+auth_failure_policy = AuthFailurePolicy.from_env()
 
 
 def _prune_sessions() -> None:
@@ -123,10 +124,41 @@ async def unlock_page():
 
 @app.post("/unlock")
 async def unlock():
+    precheck = auth_failure_policy.precheck()
+    if precheck.locked:
+        return HTMLResponse(
+            _unlock_page("Vault is locked after repeated failures. Admin action required."),
+            status_code=423,
+        )
+    if precheck.retry_after_seconds > 0:
+        return HTMLResponse(
+            _unlock_page(
+                f"Too many failed attempts. Wait {precheck.retry_after_seconds} seconds before retrying."
+            ),
+            status_code=429,
+        )
+
+    from auth import authenticate
+
     ok = await asyncio.to_thread(authenticate)
     if not ok:
-        return HTMLResponse(_unlock_page("Authentication failed."), status_code=401)
+        status = auth_failure_policy.record_failure()
+        if status.lockout_triggered:
+            auth_failure_policy.execute_lockout_wipe_hook()
+            return HTMLResponse(
+                _unlock_page(
+                    "Authentication failed. Vault is now locked after repeated failures."
+                ),
+                status_code=423,
+            )
+        return HTMLResponse(
+            _unlock_page(
+                f"Authentication failed. Backoff is now {status.retry_after_seconds} seconds."
+            ),
+            status_code=401,
+        )
 
+    auth_failure_policy.reset()
     response = RedirectResponse("/", status_code=303)
     _issue_session(response)
     return response
