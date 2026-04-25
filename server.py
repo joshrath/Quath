@@ -1,7 +1,9 @@
 import asyncio
 from html import escape
+import os
 import secrets
 import time
+from typing import Optional, TypedDict
 
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -13,29 +15,60 @@ from vault import vault
 app = FastAPI(title="MegaVault")
 SESSION_COOKIE = "megavault_auth"
 SESSION_TTL_SECONDS = 60
-_sessions: dict[str, float] = {}
+AUTO_LOCK_SECONDS = int(os.getenv("AUTO_LOCK_SECONDS", "300"))
+
+
+class SessionState(TypedDict):
+    issued_at: float
+    expires_at: float
+    last_activity_at: float
+
+
+_sessions: dict[str, SessionState] = {}
 auth_failure_policy = AuthFailurePolicy.from_env()
 
 
-def _prune_sessions() -> None:
-    now = time.time()
-    for token, expires_at in list(_sessions.items()):
-        if expires_at <= now:
+def _is_session_active(session: SessionState, now: float) -> bool:
+    if session["expires_at"] <= now:
+        return False
+    if (now - session["last_activity_at"]) > AUTO_LOCK_SECONDS:
+        return False
+    return True
+
+
+def _prune_sessions(now: Optional[float] = None) -> None:
+    current_time = time.time() if now is None else now
+    for token, session in list(_sessions.items()):
+        if not _is_session_active(session, current_time):
             _sessions.pop(token, None)
 
 
-def _is_authenticated(request: Request) -> bool:
-    _prune_sessions()
+def _is_authenticated(request: Request, *, refresh_activity: bool = False) -> bool:
+    now = time.time()
+    _prune_sessions(now)
     token = request.cookies.get(SESSION_COOKIE)
     if not token:
         return False
-    return _sessions.get(token, 0) > time.time()
+    session = _sessions.get(token)
+    if not session:
+        return False
+    if not _is_session_active(session, now):
+        _sessions.pop(token, None)
+        return False
+    if refresh_activity:
+        session["last_activity_at"] = now
+    return True
 
 
 def _issue_session(response: RedirectResponse) -> None:
-    _prune_sessions()
+    now = time.time()
+    _prune_sessions(now)
     token = secrets.token_urlsafe(32)
-    _sessions[token] = time.time() + SESSION_TTL_SECONDS
+    _sessions[token] = {
+        "issued_at": now,
+        "expires_at": now + SESSION_TTL_SECONDS,
+        "last_activity_at": now,
+    }
     response.set_cookie(
         SESSION_COOKIE,
         token,
@@ -76,8 +109,10 @@ def _unlock_page(message: str = "") -> str:
 
 @app.get("/", response_class=HTMLResponse)
 async def home(request: Request):
-    if not _is_authenticated(request):
-        return HTMLResponse(_unlock_page(), status_code=401)
+    if not _is_authenticated(request, refresh_activity=True):
+        response = HTMLResponse(_unlock_page(), status_code=401)
+        response.delete_cookie(SESSION_COOKIE)
+        return response
 
     secret_names = vault.list()
     page = f"""
@@ -165,8 +200,10 @@ async def unlock():
 
 @app.post("/add")
 async def add(request: Request):
-    if not _is_authenticated(request):
-        return HTMLResponse(_unlock_page(), status_code=401)
+    if not _is_authenticated(request, refresh_activity=True):
+        response = HTMLResponse(_unlock_page(), status_code=401)
+        response.delete_cookie(SESSION_COOKIE)
+        return response
 
     form = await request.form()
     name = form.get("name", "").strip()
